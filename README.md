@@ -14,7 +14,8 @@ scripts.
   logging, exit-code handling and output capture.
 - `PythonSession` - build and publish a Python package to PyPI.
 - `ContainerSession` - build, tag, log in to a registry and push a
-  container image.
+  container image, and check whether a tag is already in the registry
+  (with retry/backoff for transient failures).
 - `TestingSession` / `LintingSession` - run a list of shell commands and
   fail the build if any of them fail.
 - `BuildSession` - parse a semver version out of one or more candidate
@@ -96,6 +97,44 @@ def push():
 
 rsbt.run_action()
 ```
+
+### Skipping a rebuild when the tag is already pushed
+
+When a tag identifies fixed content, such as a git tree hash of the build
+context, `tag_exists()` lets a release skip building and pushing it again.
+A rebuild would otherwise push different bytes (e.g. from a newer base
+image) under a tag that's already in use.
+
+```python
+import os
+
+import rsbt
+from rsbt import action
+
+cs = rsbt.ContainerSession("docker.io/myorg/myimage", "src/Dockerfile", "src")
+
+
+@action
+def release():
+    tag = rsbt.bash("git rev-parse HEAD:./src", capture=True).stdout.strip()
+
+    cs.login("docker.io", os.environ["REGISTRY_USERNAME"], os.environ["REGISTRY_PASSWORD"])
+    if cs.tag_exists(tag):
+        print(f"{tag} already pushed -- skipping build")
+        return
+
+    cs.tags = [tag]
+    cs.build()
+    cs.push()
+
+
+rsbt.run_action()
+```
+
+`tag_exists()` retries network and registry server errors with exponential
+backoff (`attempts=4`, `initial_backoff_seconds=5` by default, both keyword
+arguments), and raises `CommandException` if the registry denies access or
+every attempt fails, rather than guessing.
 
 ### A simple deployment
 

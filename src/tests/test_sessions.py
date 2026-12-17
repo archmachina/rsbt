@@ -4,6 +4,7 @@ TestingSession, LintingSession."""
 import pytest
 
 import rsbt
+from rsbt.container_session import classify_manifest_inspect
 
 
 @pytest.fixture
@@ -124,6 +125,155 @@ class TestContainerSession:
 
         commands = [cmd for cmd, _ in captured_bash_calls]
         assert commands == ["docker push myimage:latest", "docker push myimage:v1.0.0"]
+
+
+class TestClassifyManifestInspect:
+    """Exercises classify_manifest_inspect's reading of "manifest inspect" results."""
+
+    def test_zero_exit_code_is_present(self):
+        """A successful inspect means the tag exists."""
+        assert classify_manifest_inspect(0, '{"schemaVersion": 2}') == "present"
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "no such manifest: docker.io/myorg/myimage:abc123",
+            "manifest unknown: manifest unknown",
+        ],
+    )
+    def test_missing_manifest_is_absent(self, output):
+        """The registry saying it has no such manifest means the tag doesn't exist."""
+        assert classify_manifest_inspect(1, output) == "absent"
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "unauthorized: authentication required",
+            "denied: requested access to the resource is denied",
+        ],
+    )
+    def test_auth_failure_is_denied(self, output):
+        """An authentication/authorisation failure is reported as denied, not retried."""
+        assert classify_manifest_inspect(1, output) == "denied"
+
+    @pytest.mark.parametrize(
+        "output",
+        [
+            "dial tcp: lookup registry-1.docker.io: no such host",
+            "received unexpected HTTP status: 503 Service Unavailable",
+            "",
+            None,
+        ],
+    )
+    def test_anything_else_is_transient(self, output):
+        """Network errors, server errors and empty output are treated as worth retrying."""
+        assert classify_manifest_inspect(1, output) == "transient"
+
+
+class TestContainerSessionTagExists:
+    """Exercises ContainerSession.tag_exists's registry check and retry behaviour."""
+
+    @pytest.fixture(autouse=True)
+    def recorded_sleeps(self, monkeypatch):
+        """Replace time.sleep with a recorder, so retries don't wait and the backoff is visible."""
+        sleeps = []
+        monkeypatch.setattr(rsbt.time, "sleep", sleeps.append)
+
+        return sleeps
+
+    @staticmethod
+    def fake_inspect(monkeypatch, results):
+        """Make rsbt.bash return each (returncode, output) in results in turn, recording calls."""
+        calls = []
+        remaining = list(results)
+
+        def fake_bash(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            status = rsbt.ExecStatus()
+            status.returncode, status.stdout = remaining.pop(0)
+            return status
+
+        monkeypatch.setattr(rsbt, "bash", fake_bash)
+
+        return calls
+
+    def test_inspects_the_image_tag_with_the_engine(self, monkeypatch):
+        """tag_exists() runs "<engine> manifest inspect image:tag", capturing its output."""
+        calls = self.fake_inspect(monkeypatch, [(0, "{}")])
+        cs = rsbt.ContainerSession("myimage", "Dockerfile", ".")
+
+        cs.tag_exists("abc123")
+
+        cmd, kwargs = calls[0]
+        assert cmd == "docker manifest inspect myimage:abc123"
+        assert kwargs["capture"] is True
+        assert kwargs["ignore_rc"] is True
+
+    def test_present_tag_returns_true(self, monkeypatch):
+        """An existing tag returns True on the first attempt."""
+        calls = self.fake_inspect(monkeypatch, [(0, "{}")])
+
+        assert rsbt.ContainerSession("myimage", "Dockerfile", ".").tag_exists("abc123") is True
+        assert len(calls) == 1
+
+    def test_absent_tag_returns_false(self, monkeypatch):
+        """A tag the registry doesn't have returns False on the first attempt."""
+        calls = self.fake_inspect(monkeypatch, [(1, "no such manifest: myimage:abc123")])
+
+        assert rsbt.ContainerSession("myimage", "Dockerfile", ".").tag_exists("abc123") is False
+        assert len(calls) == 1
+
+    def test_denied_raises_without_retrying(self, monkeypatch, recorded_sleeps):
+        """An authentication failure raises CommandException straight away."""
+        calls = self.fake_inspect(monkeypatch, [(1, "unauthorized: authentication required")])
+
+        with pytest.raises(rsbt.CommandException):
+            rsbt.ContainerSession("myimage", "Dockerfile", ".").tag_exists("abc123")
+
+        assert len(calls) == 1
+        assert not recorded_sleeps
+
+    def test_transient_failure_is_retried_with_backoff(self, monkeypatch, recorded_sleeps):
+        """Transient failures are retried, doubling the wait, until a definite answer."""
+        calls = self.fake_inspect(
+            monkeypatch,
+            [(1, "connection refused"), (1, "503 Service Unavailable"), (0, "{}")],
+        )
+        cs = rsbt.ContainerSession("myimage", "Dockerfile", ".")
+
+        assert cs.tag_exists("abc123", initial_backoff_seconds=3) is True
+        assert len(calls) == 3
+        assert recorded_sleeps == [3, 6]
+
+    def test_exhausting_all_attempts_raises(self, monkeypatch, recorded_sleeps):
+        """A transient failure on every attempt raises after the last, without a final wait."""
+        calls = self.fake_inspect(monkeypatch, [(1, "connection refused")] * 2)
+        cs = rsbt.ContainerSession("myimage", "Dockerfile", ".")
+
+        with pytest.raises(rsbt.CommandException):
+            cs.tag_exists("abc123", attempts=2, initial_backoff_seconds=1)
+
+        assert len(calls) == 2
+        assert recorded_sleeps == [1]
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"tag": ""},
+            {"tag": None},
+            {"tag": "abc123", "attempts": 0},
+            {"tag": "abc123", "attempts": True},
+            {"tag": "abc123", "initial_backoff_seconds": -1},
+        ],
+    )
+    def test_rejects_invalid_arguments(self, monkeypatch, kwargs):
+        """An invalid tag, attempt count or backoff raises ArgumentException before any check."""
+        calls = self.fake_inspect(monkeypatch, [])
+
+        with pytest.raises(rsbt.ArgumentException):
+            rsbt.ContainerSession("myimage", "Dockerfile", ".").tag_exists(**kwargs)
+
+        assert not calls
 
 
 class TestTestingSession:

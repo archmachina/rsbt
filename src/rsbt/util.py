@@ -30,7 +30,7 @@ class Util:
 
     @classmethod
     def git_sha(cls, *, ignore_merges=False):
-        """Return the current commit's abbreviated SHA.
+        """Return the current commit's abbreviated SHA, without a trailing newline.
 
         ignore_merges: when True, skip back past any leading merge commits
             and return the most recent non-merge commit's SHA instead.
@@ -39,12 +39,15 @@ class Util:
 
         cmd = "git log -1 --no-merges --format=%h" if ignore_merges else "git log -1 --format=%h"
 
-        return exec_cmd(cmd, capture=True).stdout
+        return exec_cmd(cmd, capture=True).stdout.strip()
 
     @classmethod
     def git_latest_tag(cls):
-        """Return the most recent tag reachable from HEAD, or "" if there is none."""
-        return bash('git describe --tags --abbrev=0 2>/dev/null || echo ""', capture=True).stdout
+        """Return the most recent tag reachable from HEAD, or "" if there is none, without a
+        trailing newline."""
+        return bash(
+            'git describe --tags --abbrev=0 2>/dev/null || echo ""', capture=True
+        ).stdout.strip()
 
     @classmethod
     def git_list_tags(cls):

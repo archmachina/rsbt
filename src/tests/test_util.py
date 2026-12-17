@@ -60,7 +60,7 @@ class TestGitHelpers:
 
     def test_git_sha_matches_head(self, git_repo):
         """git_sha() returns the same short SHA git itself reports for HEAD."""
-        sha = rsbt.Util.git_sha().strip()
+        sha = rsbt.Util.git_sha()
         expected = rsbt.exec_cmd(
             ["git", "rev-parse", "--short", "HEAD"], capture=True
         ).stdout.strip()
@@ -77,8 +77,8 @@ class TestGitHelpers:
         """With ignore_merges=False (the default), HEAD's own SHA is returned, merge or not."""
         merge_sha = _create_merge_commit(git_repo)
 
-        assert rsbt.Util.git_sha().strip() == merge_sha
-        assert rsbt.Util.git_sha(ignore_merges=False).strip() == merge_sha
+        assert rsbt.Util.git_sha() == merge_sha
+        assert rsbt.Util.git_sha(ignore_merges=False) == merge_sha
 
     def test_git_sha_with_ignore_merges_true_skips_a_leading_merge_commit(self, git_repo):
         """With ignore_merges=True, a merge commit at HEAD is skipped for the commit before it."""
@@ -88,17 +88,17 @@ class TestGitHelpers:
             ["git", "log", "-1", "--no-merges", "--format=%h"], capture=True
         ).stdout.strip()
 
-        assert rsbt.Util.git_sha(ignore_merges=True).strip() == non_merge_sha
+        assert rsbt.Util.git_sha(ignore_merges=True) == non_merge_sha
 
     def test_git_latest_tag_empty_when_untagged(self, git_repo):
         """git_latest_tag() returns an empty string when the repo has no tags."""
-        assert rsbt.Util.git_latest_tag().strip() == ""
+        assert rsbt.Util.git_latest_tag() == ""
 
     def test_git_latest_tag_after_tagging(self, git_repo):
         """git_latest_tag() returns the tag once one has been created."""
         rsbt.exec_cmd(["git", "tag", "v1.0.0"])
 
-        assert rsbt.Util.git_latest_tag().strip() == "v1.0.0"
+        assert rsbt.Util.git_latest_tag() == "v1.0.0"
 
     def test_git_notes_since_tag_with_no_tag(self, git_repo):
         """With tag=None, every commit subject in the history is returned."""

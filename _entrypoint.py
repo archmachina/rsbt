@@ -12,10 +12,11 @@ bs = rsbt.BuildSession([f"0.1.0-rolling+{Util.git_sha()}"])
 # PythonSession - builds/publishes src/rsbt as a PyPI package
 pys = rsbt.PythonSession()
 
-# Linting session
+# Linting session - black needs --check to fail on unformatted code;
+# --diff alone only prints the diff and still exits 0
 ls = rsbt.LintingSession([
     "pylint src",
-    "black --diff src",
+    "black --check --diff src",
 ])
 
 # Testing Session - runs the Dockerfile's "testing" stage via dfbar itself
